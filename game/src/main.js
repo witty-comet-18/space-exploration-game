@@ -2,12 +2,12 @@
 // (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
 // moves between four screens: title, play, paused and game over.
 //
-// ?seed=N fixes the falling pattern. ?shot=start|play|end (with &seed=N) stages that scene
-// instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, LIVES, STEP } from './config.js';
+// ?seed=N fixes the star map and asteroid belts. ?shot=start|play|end (with &seed=N) stages that
+// scene instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
+import { BEST_KEY, STEP } from './config.js';
 import { createRandom } from './random.js';
-import { createWorld, EVENT_HIT, EVENT_OVER } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
+import { createWorld, EVENT_OVER } from './world.js';
+import { ACTION_CONFIRM, ACTION_JUMP, ACTION_PAUSE, createInput } from './input.js';
 import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 import { stageShot } from './shots.js';
 
@@ -59,7 +59,7 @@ function runGame() {
   let accumulator = 0;
   let last = performance.now();
 
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each hit.
+  // Screen readers (and anyone watching the page's text) hear the screen changes and each log entry.
   function announce(message) {
     status.textContent = message;
   }
@@ -68,7 +68,7 @@ function runGame() {
     world.reset();
     accumulator = 0;
     screen = SCREEN_PLAY;
-    announce(`Playing. ${LIVES} lives.`);
+    announce('Survey begun. Thrust with WASD or the arrow keys. Land on six worlds, then dock at Meridian Station.');
   }
 
   function endGame() {
@@ -77,11 +77,12 @@ function runGame() {
       best = world.state.score;
       saveBest(best);
     }
-    announce(`Game over. Score ${world.state.score}. Best ${best}.`);
+    announce(world.state.won
+      ? `Survey complete. Score ${world.state.score}. Best ${best}.`
+      : `Ship lost. Score ${world.state.score}. Best ${best}.`);
   }
 
-  function handleActions() {
-    const actions = input.takeActions();
+  function handleActions(actions) {
     if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
     else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
       screen = SCREEN_PAUSED;
@@ -92,24 +93,39 @@ function runGame() {
     }
   }
 
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, 0, true);
-      return;
-    }
-    const events = world.step(STEP, input.direction(), false);
+  function step(actions) {
+    if (screen === SCREEN_TITLE) return;
+    // Build the thrust vector from the held keys, or null when nothing is held.
+    const held = input.thrust;
+    const tx = (held.right ? 1 : 0) - (held.left ? 1 : 0);
+    const ty = (held.down ? 1 : 0) - (held.up ? 1 : 0);
+    const thrust = tx === 0 && ty === 0 ? null : { x: tx, y: ty };
+    const events = world.step(STEP, thrust, input.scan(), actions);
     if (events & EVENT_OVER) endGame();
-    else if (events & EVENT_HIT) announce(world.state.lives === 1 ? 'Hit. 1 life left.' : `Hit. ${world.state.lives} lives left.`);
+    else if (events) announce(latestLog());
+  }
+
+  function latestLog() {
+    const messages = world.state.messages;
+    return messages.length === 0 ? '' : messages[messages.length - 1];
   }
 
   function frame(now) {
     requestAnimationFrame(frame);
     accumulator += Math.min((now - last) / 1000, MAX_FRAME);
     last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
+    // Read the queued presses once per frame: the screen state machine claims its share, and the
+    // first world step gets the rest (so a single F press still triggers exactly one jump).
+    const actions = input.takeActions();
+    handleActions(actions);
+    if (screen === SCREEN_TITLE) {
+      // The title screen still runs the world so the stars drift behind the panel.
+      world.step(STEP, null, false, 0);
+    } else if (screen === SCREEN_PLAY) {
+      let remaining = actions;
+      while (accumulator >= STEP && screen === SCREEN_PLAY) {
+        step(remaining);
+        remaining = 0; // one-shot presses must not fire again on the catch-up steps
         accumulator -= STEP;
       }
     } else {
@@ -118,7 +134,7 @@ function runGame() {
     renderer.draw(world.state, screen, best);
   }
 
-  // Leaving the tab pauses a running game rather than letting blocks fall unseen.
+  // Leaving the tab pauses a running game rather than letting the ship drift unseen.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && screen === SCREEN_PLAY) {
       screen = SCREEN_PAUSED;
@@ -126,7 +142,7 @@ function runGame() {
     }
   });
 
-  announce('Block Dodger. Press Space or click to start.');
+  announce('Outer Reach. Press Space or click to launch.');
   requestAnimationFrame(frame);
 }
 
